@@ -16,7 +16,7 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import get_device_properties, libentry, libtuner
 from flag_gems.utils.libentry import LibTuner
 
-from .mm import mm
+from .mm import FP32_GEMM_AUTOTUNE, mm
 
 logger = logging.getLogger(__name__)
 EXPAND_CONFIG_FILENAME = os.path.normpath(
@@ -882,7 +882,10 @@ def bmm(a, b, *, out=None):
             )
             return out
 
-        if half and 2 <= m <= 32 and n >= 512 and k >= 512:
+        fixed_config = not FP32_GEMM_AUTOTUNE and a.dtype == b.dtype == out.dtype == torch.float32
+        if fixed_config:
+            kernel = _bmm_kernel.jit_function
+        elif half and 2 <= m <= 32 and n >= 512 and k >= 512:
             kernel = _bmm_wide_kernel
         else:
             kernel = _bmm_kernel
@@ -912,6 +915,10 @@ def bmm(a, b, *, out=None):
             mt, nt = (n, m) if meta["TRANSPOSE"] else (m, n)
             return (batch * triton.cdiv(mt, meta["BM"]) * triton.cdiv(nt, meta["BN"]),)
 
+        launch_options = {}
+        if fixed_config:
+            launch_options = dict(BM=32, BN=32, BK=32, num_warps=4, num_stages=1, pipeline="basic")
+            grid = (batch * triton.cdiv(m, 32) * triton.cdiv(n, 32),)
         kernel[grid](
             a,
             b,
@@ -927,6 +934,7 @@ def bmm(a, b, *, out=None):
             *b.stride()[1:],
             *out.stride()[1:],
             SPLIT_K=1,
+            **launch_options,
         )
     return out
 

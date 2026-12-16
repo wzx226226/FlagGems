@@ -17,6 +17,7 @@ from flag_gems.utils import get_device_properties, libentry, libtuner
 from .mv import mv
 
 logger = logging.getLogger(__name__)
+FP32_GEMM_AUTOTUNE = os.getenv("FLAGGEMS_METAX_FP32_GEMM_AUTOTUNE", "1") != "0"
 EXPAND_CONFIG_FILENAME = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "mm_metax_expand.yaml")
 )
@@ -1274,6 +1275,32 @@ def mm(a, b, *, out=None):
             return out
         if m == 1:
             mv(b.transpose(0, 1), a[0], out=out[0])
+            return out
+
+        # Tall, narrow FP32 products have enough tiles along M to use a fixed
+        # configuration and avoid compiling a candidate sweep on first use.
+        if a.dtype == b.dtype == out.dtype == torch.float32 and (
+            not FP32_GEMM_AUTOTUNE or (m >= 1024 and 16 <= n <= 64)
+        ):
+            tile = 32
+            grid = (triton.cdiv(m, tile) * triton.cdiv(n, tile),)
+            mm_kernel.jit_function[grid](
+                a,
+                b,
+                out,
+                m,
+                n,
+                k,
+                *a_strides,
+                *b_strides,
+                *c_strides,
+                BM=tile,
+                BN=tile,
+                BK=tile,
+                num_warps=4,
+                num_stages=1,
+                pipeline="basic",
+            )
             return out
 
         properties = get_device_properties(a.device.index)
