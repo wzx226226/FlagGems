@@ -20,7 +20,7 @@ import triton
 import triton.language as tl
 
 from flag_gems.ops.div import true_divide_ as _div_true_divide_
-from flag_gems.runtime import torch_device_fn
+from flag_gems.runtime import device, torch_device_fn
 
 logger = logging.getLogger(__name__)
 
@@ -278,6 +278,15 @@ def _launch_flat(x, y, n):
 
 def _launch_scalar(x, val, n):
     blk = _blk_for(n)
+    if device.vendor_name == "metax":
+        if blk == _BLOCK and n % blk:
+            # The masked 16K tile can exceed MACA's per-thread private memory limit.
+            blk //= 2
+        even = n % blk == 0
+        grid = _grid_for(n, blk)
+        # Let Triton select the kernel for the current pointer alignment and stream.
+        _true_div_scalar[grid](x, val, n, blk, even, num_warps=_NUM_WARPS)
+        return
     even = (n % blk) == 0
     g = _grid_for(n, blk)
     dt = (x.dtype, type(val))
